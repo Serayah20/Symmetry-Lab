@@ -39,6 +39,7 @@
     --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
     --smooth: cubic-bezier(0.65, 0, 0.35, 1);
     --out: cubic-bezier(0.16, 1, 0.3, 1);
+    --press: cubic-bezier(0.22, 1, 0.36, 1);
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
@@ -70,7 +71,12 @@
     transform: translateY(-4px);
     box-shadow: 0 18px 40px -22px rgba(20, 20, 19, 0.22);
   }
-  .press:active { transform: scale(0.97); transition-duration: 0.12s; }
+  /* Spring press: quick squash on press, springy release */
+  .press { transition: transform 0.6s var(--spring), box-shadow 0.55s var(--out), border-color 0.35s ease, background-color 0.4s ease, color 0.3s ease; }
+  .press:active {
+    transform: scale(0.955) !important;
+    transition: transform 0.18s var(--press) !important;
+  }
 
   /* ---------- Entrance choreography ---------- */
   @keyframes rise {
@@ -108,9 +114,46 @@
   @keyframes barGrow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
   @keyframes dash { to { stroke-dashoffset: -24; } }
 
+  @keyframes breathe {
+    0%, 100% { transform: scale(1);     opacity: 0.86; }
+    50%      { transform: scale(1.028); opacity: 1; }
+  }
+  @keyframes idle {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-3px); }
+  }
+  @keyframes waveScroll { to { transform: translateX(-100px); } }
+  @keyframes scan {
+    0%   { transform: translateY(-20px); opacity: 0; }
+    10%  { opacity: 1; }
+    90%  { opacity: 1; }
+    100% { transform: translateY(520px); opacity: 0; }
+  }
+  @keyframes haloBreathe {
+    0%, 100% { transform: scale(1);    opacity: 0.35; }
+    50%      { transform: scale(1.12); opacity: 0; }
+  }
+  @keyframes tickUp   { from { transform: translateY(12px);  opacity: 0; filter: blur(3px); } to { transform: none; opacity: 1; filter: blur(0); } }
+  @keyframes tickDown { from { transform: translateY(-12px); opacity: 0; filter: blur(3px); } to { transform: none; opacity: 1; filter: blur(0); } }
+
   .pre { opacity: 0; }
-  .rise { opacity: 0; animation: rise 0.9s var(--out) forwards; }
+  .rise { opacity: 0; animation: rise 0.95s var(--out) forwards; }
   .pop  { opacity: 0; animation: pop 0.85s var(--out) forwards; }
+  .shown { opacity: 1; }
+  /* Strokes, bars and morphs inside a not-yet-revealed block wait for it */
+  .pre .draw, .pre .grow, .pre .morph { animation-play-state: paused; }
+
+  .breathe { transform-box: fill-box; transform-origin: center; animation: breathe 3.4s ease-in-out infinite; }
+  .idle { animation: idle 3.2s ease-in-out infinite; }
+  .idle-svg { animation: idle 2.8s ease-in-out infinite; }
+  .wave-scroll { animation: waveScroll 3.2s linear infinite; }
+  .wave-scroll.slow { animation-duration: 5.5s; }
+  .scan { animation: scan 4.8s var(--smooth) infinite; }
+  .halo { animation: haloBreathe 2.4s ease-out infinite; }
+  .tick-up   { animation: tickUp 0.45s var(--press) both; }
+  .tick-down { animation: tickDown 0.45s var(--press) both; }
+  .nav-ind { transition: transform 0.6s var(--spring), width 0.6s var(--spring), opacity 0.4s ease; }
+  .magnet { will-change: transform; }
   .morph { animation: morphIn 0.6s var(--out) both; }
 
   .draw {
@@ -164,7 +207,8 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
-    .rise, .pop, .pre { opacity: 1 !important; }
+    .rise, .pop, .pre, .shown { opacity: 1 !important; }
+    .pre .draw, .pre .grow, .pre .morph { animation-play-state: running; }
     .draw { stroke-dashoffset: 0; }
   }
 </style>
@@ -281,13 +325,77 @@ function useInView(threshold = 0.15) {
 /* =====================================================================
    Small primitives
    ===================================================================== */
-function Reveal({ children, delay = 0, className = '', as: Tag = 'div', ...rest }) {
+const REDUCED = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* Glides up and un-blurs when scrolled into view. Once the entrance finishes the
+   animation class is dropped so hover/press transforms work normally. */
+function Reveal({ children, delay = 0, className = '', anim = 'rise', as: Tag = 'div', style, ...rest }) {
   const [ref, seen] = useInView();
+  const [done, setDone] = useState(false);
+  const cls = done ? 'shown' : seen ? anim : 'pre';
   return (
-    <Tag ref={ref} className={`${seen ? 'rise' : 'pre'} ${className}`} style={{ animationDelay: `${delay}ms` }} {...rest}>
+    <Tag ref={ref} className={`${cls} ${className}`}
+      style={{ animationDelay: done ? undefined : `${delay}ms`, ...style }}
+      onAnimationEnd={(e) => { if (e.target === e.currentTarget) setDone(true); }}
+      {...rest}>
       {children}
     </Tag>
   );
+}
+
+/* One shared, rAF-throttled scroll listener drives every parallax layer. */
+const parallaxItems = new Set();
+let parallaxQueued = false;
+function runParallax() {
+  parallaxQueued = false;
+  const vh = window.innerHeight;
+  parallaxItems.forEach(({ el, speed }) => {
+    const host = el.parentElement;
+    if (!host) return;
+    const r = host.getBoundingClientRect();
+    if (r.bottom < -200 || r.top > vh + 200) return;
+    const off = r.top + r.height / 2 - vh / 2;
+    const y = Math.max(-28, Math.min(28, off * speed));
+    el.style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
+  });
+}
+function queueParallax() { if (!parallaxQueued) { parallaxQueued = true; requestAnimationFrame(runParallax); } }
+if (!REDUCED) {
+  window.addEventListener('scroll', queueParallax, { passive: true });
+  window.addEventListener('resize', queueParallax);
+}
+function Parallax({ speed = 0.06, className = '', children }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (REDUCED) return;
+    const item = { el: ref.current, speed };
+    parallaxItems.add(item);
+    queueParallax();
+    return () => { parallaxItems.delete(item); };
+  }, [speed]);
+  return <div ref={ref} className={className} style={{ willChange: 'transform' }}>{children}</div>;
+}
+
+/* Pulls its child gently toward a mouse pointer, then springs back on leave. */
+function Magnetic({ children, strength = 0.25, className = 'inline-block', tilt = 0 }) {
+  const ref = useRef(null);
+  const move = (e) => {
+    if (e.pointerType !== 'mouse' || REDUCED) return;
+    const el = ref.current;
+    const r = el.getBoundingClientRect();
+    const x = e.clientX - (r.left + r.width / 2);
+    const y = e.clientY - (r.top + r.height / 2);
+    const rx = tilt ? (-y / r.height) * tilt : 0;
+    const ry = tilt ? (x / r.width) * tilt : 0;
+    el.style.transition = 'transform .3s cubic-bezier(.22,1,.36,1)';
+    el.style.transform = `perspective(900px) translate3d(${x * strength}px, ${y * strength}px, 0) rotateX(${rx}deg) rotateY(${ry}deg)`;
+  };
+  const leave = () => {
+    const el = ref.current;
+    el.style.transition = 'transform .8s cubic-bezier(.34,1.56,.64,1)';
+    el.style.transform = '';
+  };
+  return <div ref={ref} className={`magnet ${className}`} onPointerMove={move} onPointerLeave={leave}>{children}</div>;
 }
 
 function Num({ value, decimals = 0, suffix = '', prefix = '' }) {
@@ -301,7 +409,7 @@ function SectionHead({ index, eyebrow, title, blurb }) {
       <div>
         <div className="eyebrow flex items-center gap-3" style={{ color: 'var(--ink-3)' }}>
           <span style={{ color: C.coral }}>{index}</span>
-          <span className="h-px w-8" style={{ background: C.line }} />
+          <svg width="32" height="2" aria-hidden="true"><line x1="0" y1="1" x2="32" y2="1" pathLength="1" className="draw" stroke={C.coral} strokeOpacity=".6" strokeWidth="2" style={{ animationDelay: '250ms', animationDuration: '1s' }} /></svg>
           {eyebrow}
         </div>
         <h2 className="headline text-3xl md:text-5xl mt-3">{title}</h2>
@@ -347,6 +455,14 @@ function Stepper({ label, value, onChange, step, min, max, unit, decimals = 0 })
   const clamp = (v) => Math.min(max, Math.max(min, v));
   const [draft, setDraft] = useState(String(value));
   useEffect(() => { setDraft(String(value)); }, [value]);
+  // Odometer direction sticks until the value changes again.
+  const prevVal = useRef(value);
+  const dirRef = useRef('');
+  if (value !== prevVal.current) {
+    dirRef.current = value > prevVal.current ? 'tick-up' : 'tick-down';
+    prevVal.current = value;
+  }
+  const dir = dirRef.current;
   const commit = (s) => {
     const n = parseFloat(s);
     if (Number.isFinite(n)) onChange(clamp(Math.round(n / step) * step));
@@ -358,7 +474,7 @@ function Stepper({ label, value, onChange, step, min, max, unit, decimals = 0 })
       <div className="mt-2 flex items-center gap-2 rounded-2xl p-1.5" style={{ background: '#F1F1EE', border: `1px solid ${C.line}` }}>
         <button type="button" aria-label={`Decrease ${label}`} onClick={() => onChange(clamp(+(value - step).toFixed(2)))}
           className="press lift h-10 w-10 shrink-0 rounded-xl grid place-items-center bg-white text-lg font-semibold" style={{ border: `1px solid ${C.line}` }}>−</button>
-        <div className="flex-1 flex items-baseline justify-center gap-1 min-w-0">
+        <div key={value} className={`${dir} flex-1 flex items-baseline justify-center gap-1 min-w-0`}>
           <input
             type="number" inputMode="decimal" value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -426,15 +542,17 @@ function Leg({ side, lagSide, intensity, focus }) {
       {Object.entries(LEG.muscles).map(([k, path]) => {
         const primary = f.muscles.includes(k);
         const secondary = f.secondary.includes(k);
-        let fill = C.ink, fo = 0, stroke = C.ink, sw = 1.4, so = 0.8;
-        if (isLag && primary) { fill = C.coral; fo = 0.18 + intensity * 0.55; stroke = C.coral; sw = 2; so = 1; }
-        else if (isLag && secondary) { fill = C.coral; fo = 0.06 + intensity * 0.12; stroke = C.coral; so = 0.7; }
-        else if (balanced && primary) { fill = C.mint; fo = 0.22; stroke = C.mint; sw = 1.8; so = 1; }
+        let fill = C.ink, fo = 0, stroke = C.ink, sw = 1.4, so = 0.8, hl = false;
+        if (isLag && primary) { fill = C.coral; fo = 0.18 + intensity * 0.55; stroke = C.coral; sw = 2; so = 1; hl = true; }
+        else if (isLag && secondary) { fill = C.coral; fo = 0.06 + intensity * 0.12; stroke = C.coral; so = 0.7; hl = true; }
+        else if (balanced && primary) { fill = C.mint; fo = 0.22; stroke = C.mint; sw = 1.8; so = 1; hl = true; }
         else if (primary) { fill = C.ink; fo = 0.04; }
         return (
-          <path key={k} d={path} pathLength="1" className="draw muscle"
-            style={{ ...d(), fill, fillOpacity: fo, stroke, strokeOpacity: so, strokeWidth: sw }}
-            strokeLinejoin="round" />
+          <g key={k} className={hl ? 'breathe' : undefined} style={hl && secondary ? { animationDelay: '-1.2s' } : undefined}>
+            <path d={path} pathLength="1" className="draw muscle"
+              style={{ ...d(), fill, fillOpacity: fo, stroke, strokeOpacity: so, strokeWidth: sw }}
+              strokeLinejoin="round" />
+          </g>
         );
       })}
       {LEG.outline.map((p, j) => (
@@ -483,8 +601,50 @@ function BodySVG({ value, focus }) {
 
       {/* lag marker */}
       <g style={{ transform: `translate(${ax}px, ${ay}px)`, transition: 'transform .7s cubic-bezier(.34,1.56,.64,1), opacity .4s', opacity: lagSide ? 1 : 0 }}>
-        <circle r="13" fill="none" stroke={C.coral} strokeWidth="1.5" className="glow" />
-        <circle r="4" fill={C.coral} />
+        <g className="idle-svg">
+          <circle r="13" fill="none" stroke={C.coral} strokeWidth="1.5" className="glow" />
+          <circle r="4" fill={C.coral} />
+        </g>
+      </g>
+    </svg>
+  );
+}
+
+/* Live telemetry layer behind the wireframe: grid, two drifting waves whose
+   amplitude follows the imbalance, and a slow scan line. */
+function Telemetry({ value }) {
+  const lag = Math.abs(value) >= BAL;
+  const col = lag ? C.coral : C.mint;
+  const amp = 5 + Math.abs(value) * 0.55;
+  const wave = (a, phase, y0) => {
+    let d = '';
+    for (let x = 0; x <= 520; x += 8) {
+      const y = y0 + Math.sin((x / 100) * 2 * Math.PI + phase) * a;
+      d += (x ? ' L' : 'M') + x + ' ' + y.toFixed(1);
+    }
+    return d;
+  };
+  return (
+    <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 400 500" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <pattern id="tgrid" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M40 0 H0 V40" fill="none" stroke={C.ink} strokeOpacity=".05" />
+        </pattern>
+        <linearGradient id="tfade" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stopColor={col} stopOpacity="0" />
+          <stop offset="1" stopColor={col} stopOpacity=".1" />
+        </linearGradient>
+      </defs>
+      <rect width="400" height="500" fill="url(#tgrid)" />
+      <g className="wave-scroll">
+        <path d={wave(amp, 0, 300)} fill="none" stroke={col} strokeOpacity=".34" strokeWidth="1.4" vectorEffect="non-scaling-stroke" style={{ transition: 'stroke .5s' }} />
+      </g>
+      <g className="wave-scroll slow">
+        <path d={wave(amp * 0.6, 1.6, 300)} fill="none" stroke={col} strokeOpacity=".22" strokeWidth="1" vectorEffect="non-scaling-stroke" style={{ transition: 'stroke .5s' }} />
+      </g>
+      <g className="scan">
+        <rect x="0" y="-18" width="400" height="18" fill="url(#tfade)" />
+        <line x1="0" y1="0" x2="400" y2="0" stroke={col} strokeOpacity=".35" vectorEffect="non-scaling-stroke" />
       </g>
     </svg>
   );
@@ -501,16 +661,18 @@ function DominanceSlider({ value, onChange }) {
   const [dragging, setDragging] = useState(false);
   const PILL = 128;
 
+  // Liquid stretch reacts to any change, including the auto-demo sweep.
+  useEffect(() => {
+    const delta = Math.abs(value - prev.current);
+    prev.current = value;
+    if (!delta) return;
+    setStretch(1 + Math.min(delta / 14, 0.38));
+    clearTimeout(relax.current);
+    relax.current = setTimeout(() => setStretch(1), 130);
+  }, [value]);
+
   const set = useCallback((v) => {
-    v = Math.max(-50, Math.min(50, Math.round(v)));
-    const delta = Math.abs(v - prev.current);
-    prev.current = v;
-    if (delta) {
-      setStretch(1 + Math.min(delta / 14, 0.38));
-      clearTimeout(relax.current);
-      relax.current = setTimeout(() => setStretch(1), 130);
-    }
-    onChange(v);
+    onChange(Math.max(-50, Math.min(50, Math.round(v))));
   }, [onChange]);
 
   const fromX = (clientX) => {
@@ -580,15 +742,16 @@ function DominanceSlider({ value, onChange }) {
             boxShadow: `0 10px 24px -10px ${tone}, inset 0 1px 0 rgba(255,255,255,.35)`,
             transitionDuration: dragging ? '0.25s, 0.35s, 0.5s, 0.4s' : undefined,
           }}>
+          <span aria-hidden="true" className="halo absolute -inset-1.5 rounded-full pointer-events-none" style={{ border: `2px solid ${tone}` }} />
           <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
           <span>{value > 0 ? '+' : ''}{value}%</span>
           <span className="opacity-80 font-normal">{balanced ? '· even' : value < 0 ? '· L' : '· R'}</span>
         </div>
       </div>
       <div className="mt-1 grid grid-cols-3 text-[12px] font-semibold" style={{ color: 'var(--ink-3)' }}>
-        <button onClick={() => set(-30)} className="text-left hover:text-[#141413] transition-colors">−50% Left Lag</button>
-        <button onClick={() => set(0)} className="text-center hover:text-[#141413] transition-colors">0% Balanced</button>
-        <button onClick={() => set(30)} className="text-right hover:text-[#141413] transition-colors">+50% Right Lag</button>
+        <button onClick={() => set(-30)} className="press text-left hover:text-[#141413] transition-colors">−50% Left Lag</button>
+        <button onClick={() => set(0)} className="press text-center hover:text-[#141413] transition-colors">0% Balanced</button>
+        <button onClick={() => set(30)} className="press text-right hover:text-[#141413] transition-colors">+50% Right Lag</button>
       </div>
     </div>
   );
@@ -609,29 +772,70 @@ function Logo() {
 }
 
 function Header() {
-  const links = [['#visualizer', 'Visualizer'], ['#protocols', 'Protocols'], ['#calculator', 'Calculator'], ['#tempo', 'Tempo']];
+  const links = [['visualizer', 'Visualizer'], ['protocols', 'Protocols'], ['calculator', 'Calculator'], ['tempo', 'Tempo']];
+  const [active, setActive] = useState(null);
+  const [ind, setInd] = useState({ x: 0, w: 0 });
+  const [scrolled, setScrolled] = useState(false);
+  const refs = useRef({});
+
+  // Scroll-spy: the section crossing the middle band of the viewport is active.
+  useEffect(() => {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => { if (e.isIntersecting) setActive(e.target.id); });
+    }, { rootMargin: '-45% 0px -50% 0px' });
+    links.forEach(([id]) => { const el = document.getElementById(id); if (el) io.observe(el); });
+    const onScroll = () => {
+      setScrolled(window.scrollY > 8);
+      if (window.scrollY < 120) setActive(null);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { io.disconnect(); window.removeEventListener('scroll', onScroll); };
+  }, []);
+
+  useEffect(() => {
+    const measure = () => {
+      const el = active && refs.current[active];
+      if (el) setInd({ x: el.offsetLeft, w: el.offsetWidth });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [active]);
+
   return (
-    <header className="sticky top-0 z-40" style={{ background: 'rgba(248,248,246,.82)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)', borderBottom: `1px solid ${C.line}` }}>
-      <div className="mx-auto max-w-6xl px-4 sm:px-6 md:px-10 h-16 flex items-center justify-between">
-        <a href="#top" className="flex items-center gap-2.5 rise" style={{ animationDelay: '0ms' }}>
+    <header className="sticky top-0 z-40" style={{
+      background: 'rgba(248,248,246,.82)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)',
+      borderBottom: `1px solid ${C.line}`,
+      boxShadow: scrolled ? '0 8px 24px -18px rgba(20,20,19,.25)' : 'none', transition: 'box-shadow .4s',
+    }}>
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 md:px-10 h-13 md:h-16 flex items-center justify-between">
+        <a href="#top" className="flex items-center gap-2 md:gap-2.5 rise" style={{ animationDelay: '0ms' }}>
           <Logo />
-          <span className="font-bold tight text-[17px]">SymmetryLab</span>
+          <span className="font-bold tight text-[16px] md:text-[17px]">SymmetryLab</span>
         </a>
-        <nav className="hidden md:flex items-center gap-1">
-          {links.map(([href, l], i) => (
-            <a key={href} href={href} className="rise px-3.5 py-2 rounded-full text-[13px] font-semibold transition-colors duration-300 hover:bg-white"
-              style={{ animationDelay: `${80 + i * 60}ms`, color: 'var(--ink-2)' }}>{l}</a>
+        <nav className="relative hidden md:flex items-center gap-1">
+          <span aria-hidden="true" className="nav-ind absolute top-0 left-0 h-full rounded-full bg-white"
+            style={{ width: ind.w, transform: `translateX(${ind.x}px)`, opacity: active ? 1 : 0, border: `1px solid ${C.line}`, boxShadow: '0 4px 14px -8px rgba(20,20,19,.25)' }} />
+          {links.map(([id, l], i) => (
+            <a key={id} href={'#' + id} ref={(el) => (refs.current[id] = el)}
+              className="rise press relative z-10 px-3.5 py-2 rounded-full text-[13px] font-semibold"
+              style={{ animationDelay: `${80 + i * 60}ms`, color: active === id ? C.ink : 'var(--ink-2)', transition: 'color .3s' }}>
+              {l}
+            </a>
           ))}
         </nav>
-        <a href="#calculator" className="rise press lift rounded-full px-4 py-2 text-[13px] font-semibold text-white" style={{ background: C.ink, animationDelay: '320ms' }}>
-          Build protocol
-        </a>
+        <Magnetic strength={0.2}>
+          <a href="#calculator" className="rise press block rounded-full px-3.5 md:px-4 py-1.5 md:py-2 text-[12.5px] md:text-[13px] font-semibold text-white" style={{ background: C.ink, animationDelay: '320ms' }}>
+            Build protocol
+          </a>
+        </Magnetic>
       </div>
     </header>
   );
 }
 
-function Hero({ value, setValue, focus }) {
+function Hero({ value, setValue, focus, demo }) {
   const lagSide = value <= -BAL ? 'L' : value >= BAL ? 'R' : null;
   const f = FOCI[focus];
   const strongShare = 50 + Math.abs(value) / 2;
@@ -640,32 +844,40 @@ function Hero({ value, setValue, focus }) {
   const lt = useTween(left, 600), rt = useTween(right, 600);
 
   return (
-    <section id="top" className="mx-auto max-w-6xl px-4 sm:px-6 md:px-10 pt-12 md:pt-20 pb-8">
-      <div className="rise inline-flex items-center gap-2.5 rounded-full bg-white px-3.5 py-1.5" style={{ border: `1px solid ${C.line}`, animationDelay: '120ms' }}>
-        <span className="live-dot" />
-        <span className="eyebrow" style={{ fontSize: 10.5 }}>Unilateral Biomechanics Studio</span>
-      </div>
-      <h1 className="headline rise mt-6 text-[44px] sm:text-6xl md:text-[84px] max-w-4xl" style={{ animationDelay: '220ms' }}>
-        Train the weak side <span style={{ color: C.coral }}>first.</span><br className="hidden sm:block" /> Bring both legs level.
-      </h1>
-      <p className="rise mt-6 max-w-xl text-[17px] leading-relaxed" style={{ animationDelay: '340ms', color: 'var(--ink-2)' }}>
-        Mark which side lags, choose the muscle group, and SymmetryLab gives you a weak-side-first plan: what order to train each leg, what weight to use, and the tempo to lift at.
-      </p>
+    <section id="top" className="mx-auto max-w-6xl px-4 sm:px-6 md:px-10 pt-7 md:pt-20 pb-8">
+      <Parallax speed={0.05}>
+        <div className="rise inline-flex items-center gap-2.5 rounded-full bg-white px-3.5 py-1.5" style={{ border: `1px solid ${C.line}`, animationDelay: '120ms' }}>
+          <span className="live-dot" />
+          <span className="eyebrow" style={{ fontSize: 10.5 }}>Unilateral Biomechanics Studio</span>
+        </div>
+        <h1 className="headline rise mt-4 md:mt-6 text-[40px] sm:text-6xl md:text-[84px] max-w-4xl" style={{ animationDelay: '220ms' }}>
+          Train the weak side <span style={{ color: C.coral }}>first.</span><br className="hidden sm:block" /> Bring both legs level.
+        </h1>
+        <p className="rise mt-4 md:mt-6 max-w-xl text-[15px] sm:text-[17px] leading-relaxed" style={{ animationDelay: '340ms', color: 'var(--ink-2)' }}>
+          Mark which side lags, choose the muscle group, and SymmetryLab gives you a weak-side-first plan: what order to train each leg, what weight to use, and the tempo to lift at.
+        </p>
+      </Parallax>
 
-      <div id="visualizer" className="mt-12 md:mt-16 grid lg:grid-cols-[1.05fr_1fr] gap-5 md:gap-6 scroll-mt-24">
+      <div id="visualizer" className="mt-8 md:mt-16 grid lg:grid-cols-[1.05fr_1fr] gap-5 md:gap-6 scroll-mt-24">
         {/* SVG card */}
-        <div className="rise card lift relative overflow-hidden p-6 md:p-8" style={{ animationDelay: '460ms' }}>
+        <Reveal delay={420} className="card lift relative overflow-hidden p-6 md:p-8">
           <div className="absolute inset-0 grain pointer-events-none" style={{ opacity: .6 }} />
-          <div className="relative flex items-center justify-between">
-            <span className="eyebrow" style={{ color: 'var(--ink-3)' }}>Posterior view · split body</span>
-            <span className="rounded-full px-3 py-1 text-[12px] font-semibold transition-all duration-500"
+          <Telemetry value={value} />
+          <div className="relative flex items-center justify-between gap-3">
+            <span className="eyebrow flex items-center gap-2" style={{ color: 'var(--ink-3)' }}>
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: lagSide ? C.coral : C.mint, animation: 'glowPulse 1.2s ease-in-out infinite', transition: 'background .5s' }} />
+              Live · posterior
+            </span>
+            <span className="idle whitespace-nowrap rounded-full px-3 py-1 text-[12px] font-semibold transition-all duration-500"
               style={{ background: lagSide ? 'rgba(255,90,54,.1)' : 'rgba(16,185,129,.12)', color: lagSide ? C.coral : C.mint }}>
               {lagSide ? `${lagSide === 'L' ? 'Left' : 'Right'} ${f.short}` : 'Symmetric'}
             </span>
           </div>
-          <div className="relative mx-auto mt-4 w-full max-w-[340px] aspect-[320/450] floaty">
-            <BodySVG value={value} focus={focus} />
-          </div>
+          <Parallax speed={-0.04}>
+            <div className="relative mx-auto mt-4 w-full max-w-[340px] aspect-[320/450] floaty">
+              <BodySVG value={value} focus={focus} />
+            </div>
+          </Parallax>
           {/* load share */}
           <div className="relative mt-4">
             <div className="flex justify-between text-[12px] font-semibold mb-2">
@@ -678,12 +890,23 @@ function Hero({ value, setValue, focus }) {
               <div className="rounded-full" style={{ width: `${rt}%`, background: lagSide === 'R' ? C.coral : lagSide ? C.ink : C.mint }} />
             </div>
           </div>
-        </div>
+        </Reveal>
 
         {/* control card */}
         <div className="flex flex-col gap-5 md:gap-6">
-          <div className="rise card lift p-6 md:p-8" style={{ animationDelay: '560ms' }}>
-            <span className="eyebrow" style={{ color: 'var(--ink-3)' }}>Left vs. right dominance</span>
+          <Reveal delay={540} className="card lift p-6 md:p-8">
+            <div className="flex items-center justify-between gap-3">
+              <span className="eyebrow" style={{ color: 'var(--ink-3)' }}>Left vs. right dominance</span>
+              <span aria-live="polite" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                style={{
+                  background: '#F1F1EE', color: 'var(--ink-2)',
+                  opacity: demo ? 1 : 0, transform: demo ? 'none' : 'translateY(-4px) scale(.9)',
+                  transition: 'opacity .5s, transform .6s cubic-bezier(.34,1.56,.64,1)',
+                }}>
+                <span className="live-dot" style={{ width: 6, height: 6 }} />
+                {demo ? 'Demo sweep' : ''}
+              </span>
+            </div>
             <div className="mt-4 flex items-end gap-3">
               <span className="headline text-6xl md:text-7xl" style={{ color: lagSide ? C.coral : C.mint, transition: 'color .5s' }}>
                 <Num value={Math.abs(value)} suffix="%" />
@@ -695,9 +918,9 @@ function Hero({ value, setValue, focus }) {
             <div className="mt-6">
               <DominanceSlider value={value} onChange={setValue} />
             </div>
-          </div>
+          </Reveal>
 
-          <div className="rise card lift p-6 md:p-8 grid grid-cols-2 gap-5" style={{ animationDelay: '660ms' }}>
+          <Reveal delay={640} className="card lift p-6 md:p-8 grid grid-cols-2 gap-5">
             <div>
               <span className="eyebrow" style={{ color: 'var(--ink-3)' }}>Highlighted</span>
               <div key={focus + lagSide} className="morph mt-2 text-xl font-bold tight">{lagSide ? f.short : 'None'}</div>
@@ -708,7 +931,7 @@ function Hero({ value, setValue, focus }) {
               <div key={'s' + lagSide} className="morph mt-2 text-xl font-bold tight">{lagSide ? (lagSide === 'L' ? 'Left leg' : 'Right leg') : 'Either leg'}</div>
               <div className="text-[13px] mt-1" style={{ color: 'var(--ink-2)' }}>{lagSide ? 'Weak side sets the rep count' : 'Alternate the starting leg'}</div>
             </div>
-          </div>
+          </Reveal>
         </div>
       </div>
     </section>
@@ -721,34 +944,35 @@ function Hero({ value, setValue, focus }) {
 function CardGlyph({ id, active }) {
   const s = active ? C.coral : C.ink;
   const common = { fill: 'none', stroke: s, strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { transition: 'stroke .4s' } };
+  // Solid strokes draw themselves when the card scrolls into view.
+  const dr = (n, extra = {}) => ({ ...common, pathLength: 1, className: 'draw', style: { ...common.style, ...extra, animationDelay: `${350 + n * 140}ms`, animationDuration: '1.1s' } });
   if (id === 'gmed') return (
     <svg viewBox="0 0 64 64" className="h-14 w-14">
       <path d="M12 22 L52 22" {...common} strokeDasharray="3 5" strokeOpacity=".4" />
-      <path d="M12 20 L52 28" {...common} style={{ ...common.style, transformOrigin: '32px 24px', transform: active ? 'rotate(-6deg)' : 'none', transition: 'transform .7s cubic-bezier(.34,1.56,.64,1), stroke .4s' }} />
-      <path d="M22 26 C 20 38, 22 46, 24 56" {...common} />
-      <path d="M42 28 C 44 38, 42 46, 40 56" {...common} />
+      <path d="M12 20 L52 28" {...dr(0, { transformOrigin: '32px 24px', transform: active ? 'rotate(-6deg)' : 'none', transition: 'transform .7s cubic-bezier(.34,1.56,.64,1), stroke .4s' })} />
+      <path d="M22 26 C 20 38, 22 46, 24 56" {...dr(1)} />
+      <path d="M42 28 C 44 38, 42 46, 40 56" {...dr(2)} />
       <circle cx="48" cy="27" r="4" fill={active ? C.coral : 'none'} stroke={s} strokeWidth="2" />
     </svg>
   );
   if (id === 'quad') return (
     <svg viewBox="0 0 64 64" className="h-14 w-14">
-      <path d="M18 10 C 14 26, 18 40, 22 54" {...common} />
-      <path d="M30 10 C 32 26, 30 40, 26 54" {...common} />
+      <path d="M18 10 C 14 26, 18 40, 22 54" {...dr(0)} />
+      <path d="M30 10 C 32 26, 30 40, 26 54" {...dr(1)} />
       <rect x="40" y={active ? 22 : 34} width="6" height={active ? 32 : 20} rx="3" fill={active ? C.coral : C.ink} fillOpacity={active ? 1 : .15} style={{ transition: 'all .7s cubic-bezier(.34,1.56,.64,1)' }} />
       <rect x="50" y="18" width="6" height="36" rx="3" fill={C.ink} fillOpacity=".15" />
     </svg>
   );
   return (
     <svg viewBox="0 0 64 64" className="h-14 w-14">
-      <path d="M10 18 C 24 18, 34 22, 40 30 C 46 38, 48 46, 50 54" {...common} />
-      <path d="M10 18 C 20 30, 26 42, 28 54" {...common} strokeOpacity=".35" />
+      <path d="M10 18 C 24 18, 34 22, 40 30 C 46 38, 48 46, 50 54" {...dr(0)} />
+      <path d="M10 18 C 20 30, 26 42, 28 54" {...dr(1)} strokeOpacity=".35" />
       <path d="M40 30 C 46 24, 52 22, 56 22" {...common} strokeDasharray={active ? '0' : '3 4'} />
     </svg>
   );
 }
 
 function Bento({ focus, setFocus, lagSide }) {
-  const [ref, seen] = useInView(0.2);
   const f = FOCI[focus];
   const sideWord = lagSide === 'L' ? 'left' : lagSide === 'R' ? 'right' : 'weaker';
   return (
@@ -756,33 +980,38 @@ function Bento({ focus, setFocus, lagSide }) {
       <SectionHead index="02" eyebrow="Imbalance protocols" title="Choose the imbalance you see."
         blurb="Each card covers one common left–right pattern. Selecting one updates the visualizer, the calculator and the protocol below." />
 
-      <div ref={ref} className="grid md:grid-cols-3 gap-4 md:gap-5">
+      <div className="grid md:grid-cols-3 gap-4 md:gap-5">
         {FOCUS_ORDER.map((id, i) => {
           const c = FOCI[id];
           const active = id === focus;
           return (
-            <button
-              key={id}
+            <Magnetic key={id} strength={0.04} tilt={4} className="block h-full">
+            <Reveal
+              as="button"
+              anim="pop"
+              delay={i * 130}
               onClick={() => setFocus(id)}
               aria-pressed={active}
-              className={`${seen ? 'pop' : 'pre'} card lift press text-left p-6 md:p-7 relative overflow-hidden ${i === 0 ? 'md:row-span-1' : ''}`}
+              className="card lift press w-full h-full text-left p-6 md:p-7 relative overflow-hidden"
               style={{
-                animationDelay: `${i * 130}ms`,
                 borderColor: active ? C.coral : C.line,
                 boxShadow: active ? '0 0 0 3px rgba(255,90,54,.12), 0 18px 40px -24px rgba(255,90,54,.55)' : undefined,
               }}
             >
               <div className="flex items-start justify-between">
                 <CardGlyph id={id} active={active} />
-                <span className="h-7 w-7 rounded-full grid place-items-center transition-all duration-500"
-                  style={{ background: active ? C.coral : '#F1F1EE', transform: active ? 'scale(1)' : 'scale(.85)' }}>
-                  <svg viewBox="0 0 16 16" className="h-3.5 w-3.5"><path d="M3.5 8.5 L6.5 11.5 L12.5 4.5" fill="none" stroke={active ? '#fff' : 'transparent'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transition: 'stroke .3s' }} /></svg>
+                <span className={active ? 'idle' : undefined}>
+                  <span className="h-7 w-7 rounded-full grid place-items-center"
+                    style={{ background: active ? C.coral : '#F1F1EE', transform: active ? 'scale(1)' : 'scale(.85)', transition: 'transform .6s cubic-bezier(.34,1.56,.64,1), background .4s' }}>
+                    <svg viewBox="0 0 16 16" className="h-3.5 w-3.5"><path key={active ? 'on' : 'off'} d="M3.5 8.5 L6.5 11.5 L12.5 4.5" pathLength="1" className={active ? 'draw' : undefined} fill="none" stroke={active ? '#fff' : 'transparent'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ animationDuration: '.5s', animationDelay: '.1s' }} /></svg>
+                  </span>
                 </span>
               </div>
               <div className="mt-8 eyebrow" style={{ color: active ? C.coral : 'var(--ink-3)', transition: 'color .4s' }}>0{i + 1} · {c.plane}</div>
               <h3 className="mt-2 text-xl md:text-[22px] font-bold tight leading-snug">{c.title}</h3>
               <p className="mt-3 text-[14px] leading-relaxed" style={{ color: 'var(--ink-2)' }}>{c.signal}</p>
-            </button>
+            </Reveal>
+            </Magnetic>
           );
         })}
       </div>
@@ -827,7 +1056,7 @@ function Bento({ focus, setFocus, lagSide }) {
               {f.weeks.map((w, i) => (
                 <div key={i} className="flex-1 flex flex-col items-center gap-2 h-full justify-end">
                   <span className="morph text-[12px] font-semibold tabnum" style={{ animationDelay: `${300 + i * 90}ms` }}>{w}%</span>
-                  <div className="w-full rounded-2xl origin-bottom" style={{
+                  <div className="grow w-full rounded-2xl origin-bottom" style={{
                     height: `${w}%`, background: i === 3 ? C.coral : C.ink, opacity: i === 3 ? 1 : 0.12 + i * 0.12,
                     animation: `barGrow .9s cubic-bezier(.34,1.56,.64,1) ${200 + i * 90}ms both`,
                   }} />
@@ -914,7 +1143,7 @@ function Calculator({ value, setValue, focus, setFocus }) {
             <input type="range" min="0" max="50" value={gap} aria-label="Strength gap percent"
               onChange={(e) => { const g = +e.target.value; setValue(side === 'L' ? -g : g); }}
               className="w-28 sm:w-36" style={{ accentColor: C.coral }} />
-            <span className="w-12 text-right font-bold tabnum">{gap}%</span>
+            <span className="w-12 text-right font-bold"><Num value={gap} suffix="%" /></span>
           </div>
         </Reveal>
 
@@ -922,14 +1151,16 @@ function Calculator({ value, setValue, focus, setFocus }) {
         <Reveal delay={120} className="card p-6 md:p-8 relative overflow-hidden">
           <div className="flex items-center justify-between">
             <span className="eyebrow" style={{ color: C.coral }}>Correction protocol</span>
-            <span className="text-[12px] font-semibold rounded-full px-3 py-1" style={{ background: '#F1F1EE' }}>−{p.reduction}% load</span>
+            <span className="text-[12px] font-semibold rounded-full px-3 py-1" style={{ background: '#F1F1EE' }}><Num value={p.reduction} prefix="−" suffix="% load" /></span>
           </div>
 
           {/* order */}
           <div className="mt-6 flex items-center gap-3">
-            <div key={'w' + side} className="morph flex-1 rounded-2xl p-4 text-white" style={{ background: C.coral }}>
-              <div className="text-[11px] font-bold opacity-80">1ST · WEAK</div>
-              <div className="text-xl font-bold tight mt-1">{weak} leg</div>
+            <div className="flex-1 idle">
+              <div key={'w' + side} className="morph rounded-2xl p-4 text-white" style={{ background: C.coral, boxShadow: '0 14px 30px -18px rgba(255,90,54,.9)' }}>
+                <div className="text-[11px] font-bold opacity-80">1ST · WEAK</div>
+                <div className="text-xl font-bold tight mt-1">{weak} leg</div>
+              </div>
             </div>
             <svg viewBox="0 0 48 16" className="w-10 shrink-0" aria-hidden="true">
               <path key={'a' + side} d="M2 8 H 42 M34 2 L 42 8 L 34 14" pathLength="1" className="draw" fill="none" stroke={C.ink} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ animationDuration: '.7s' }} />
@@ -954,7 +1185,7 @@ function Calculator({ value, setValue, focus, setFocus }) {
             ))}
           </div>
           <p className="mt-4 text-[13px] leading-relaxed" style={{ color: 'var(--ink-2)' }}>
-            Strong side: use {weight} kg, but stop at the same number of reps the weak side reached (at most {p.repCap}), even if you could do more.
+            Strong side: use <span className="font-semibold" style={{ color: C.ink }}><Num value={weight} decimals={weight % 1 ? 1 : 0} suffix=" kg" /></span>, but stop at the same number of reps the weak side reached (at most {p.repCap}), even if you could do more.
           </p>
 
           {/* exercises */}
@@ -974,7 +1205,7 @@ function Calculator({ value, setValue, focus, setFocus }) {
               </div>
             ))}
           </div>
-          <a href="#tempo" className="mt-5 inline-flex items-center gap-2 text-[13px] font-semibold group">
+          <a href="#tempo" className="press mt-5 inline-flex items-center gap-2 text-[13px] font-semibold group">
             Lift both exercises at a 3-1-1-0 tempo
             <span className="transition-transform duration-500 group-hover:translate-x-1" style={{ transitionTimingFunction: 'cubic-bezier(.34,1.56,.64,1)' }}>→</span>
           </a>
@@ -1097,8 +1328,10 @@ function Pacer() {
           </div>
 
           {/* breathing circle */}
-          <div className="relative mx-auto mt-6 w-full max-w-[400px] aspect-square">
+          <Parallax speed={-0.035}>
+          <div className={`relative mx-auto mt-6 w-full max-w-[400px] aspect-square ${playing ? '' : 'breathe'}`}>
             <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full" aria-hidden="true">
+              <circle cx="50" cy="50" r="49.2" fill="none" stroke={C.ink} strokeOpacity=".12" strokeWidth=".4" pathLength="1" className="draw" transform="rotate(-90 50 50)" style={{ animationDuration: '2s', animationDelay: '200ms' }} />
               {segs.map((s) => (
                 <circle key={s.key} cx="50" cy="50" r={R} fill="none" stroke={s.color} strokeOpacity=".14" strokeWidth="2.2"
                   strokeDasharray={`${CIRC * (s.dur / CYCLE) - 1.2} ${CIRC}`}
@@ -1144,7 +1377,10 @@ function Pacer() {
             </div>
           </div>
 
+          </Parallax>
+
           <div className="relative mt-6 flex flex-wrap items-center justify-center gap-3">
+            <Magnetic strength={0.22}>
             <button onClick={toggle} data-pacer="yes"
               className="press lift inline-flex items-center gap-2.5 rounded-full px-7 py-3.5 text-[15px] font-semibold text-white"
               style={{ background: playing ? C.ink : C.coral, transition: 'background .4s, transform .55s cubic-bezier(.34,1.56,.64,1), box-shadow .55s' }}>
@@ -1155,7 +1391,10 @@ function Pacer() {
               </span>
               {playing ? 'Pause' : done ? 'Go again' : started ? 'Resume' : 'Start pacer'}
             </button>
-            <button onClick={reset} className="press lift rounded-full px-5 py-3.5 text-[14px] font-semibold bg-white" style={{ border: `1px solid ${C.line}` }}>Reset</button>
+            </Magnetic>
+            <Magnetic strength={0.22}>
+              <button onClick={reset} className="press rounded-full px-5 py-3.5 text-[14px] font-semibold bg-white" style={{ border: `1px solid ${C.line}` }}>Reset</button>
+            </Magnetic>
           </div>
         </Reveal>
 
@@ -1170,8 +1409,10 @@ function Pacer() {
                   boxShadow: on ? `0 18px 40px -26px ${p.color}` : 'none',
                   transition: 'transform .55s cubic-bezier(.34,1.56,.64,1), border-color .35s, box-shadow .5s',
                 }}>
-                  <div className="h-14 w-14 shrink-0 rounded-2xl grid place-items-center text-2xl font-bold text-white" style={{ background: p.color, opacity: on || !started ? 1 : .35, transition: 'opacity .35s' }}>
-                    {p.dur}s
+                  <div className={`shrink-0 ${on ? 'idle' : ''}`}>
+                    <div className="h-14 w-14 rounded-2xl grid place-items-center text-2xl font-bold text-white" style={{ background: p.color, opacity: on || !started ? 1 : .35, transform: on ? 'scale(1.06)' : 'none', transition: 'opacity .35s, transform .5s cubic-bezier(.34,1.56,.64,1)' }}>
+                      {p.dur}s
+                    </div>
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="font-bold tight text-[17px]">{p.label}</div>
@@ -1208,16 +1449,54 @@ function hexA(hex, a) {
 /* =====================================================================
    App
    ===================================================================== */
+/* Auto-demo: after the wireframe draws, sweep the slider left, right, then
+   settle on a mild left lag. Any user input cancels it immediately. */
+const DEMO_KEYS = [[0, 0], [1500, 0], [2600, -40], [3900, 36], [5000, -24]];
+const DEMO_SETTLE = -24;
+
 function App() {
-  const [value, setValue] = useState(-24);
+  const [value, setValueRaw] = useState(REDUCED ? DEMO_SETTLE : 0);
   const [focus, setFocus] = useState('gmed');
+  const [demo, setDemo] = useState(false);
+  const demoOn = useRef(false);
+  const demoRaf = useRef(0);
   const lagSide = value <= -BAL ? 'L' : value >= BAL ? 'R' : null;
+
+  const stopDemo = useCallback(() => {
+    if (!demoOn.current) return;
+    demoOn.current = false;
+    cancelAnimationFrame(demoRaf.current);
+    setDemo(false);
+  }, []);
+  const setValue = useCallback((v) => { stopDemo(); setValueRaw(v); }, [stopDemo]);
+
+  useEffect(() => {
+    if (REDUCED) return;
+    demoOn.current = true;
+    setDemo(true);
+    const end = DEMO_KEYS[DEMO_KEYS.length - 1][0];
+    const t0 = performance.now();
+    const step = (now) => {
+      if (!demoOn.current) return;
+      const t = now - t0;
+      let v = DEMO_KEYS[DEMO_KEYS.length - 1][1];
+      for (let i = 0; i < DEMO_KEYS.length - 1; i++) {
+        const [ta, va] = DEMO_KEYS[i], [tb, vb] = DEMO_KEYS[i + 1];
+        if (t < tb) { v = va + (vb - va) * easeInOut(Math.max(0, (t - ta) / (tb - ta))); break; }
+      }
+      setValueRaw(Math.round(v));
+      if (t < end) demoRaf.current = requestAnimationFrame(step);
+      else { demoOn.current = false; setDemo(false); }
+    };
+    demoRaf.current = requestAnimationFrame(step);
+    return () => { demoOn.current = false; cancelAnimationFrame(demoRaf.current); };
+  }, []);
 
   return (
     <div className="min-h-screen">
       <Header />
       <main>
-        <Hero value={value} setValue={setValue} focus={focus} />
+        <Hero value={value} setValue={setValue} focus={focus} demo={demo} />
         <Bento focus={focus} setFocus={setFocus} lagSide={lagSide} />
         <Calculator value={value} setValue={setValue} focus={focus} setFocus={setFocus} />
         <Pacer />
